@@ -126,6 +126,7 @@
   display: flex;
   gap: 0.45rem;
   align-items: flex-start;
+  margin-left: auto;
 }
 
 .race-meter {
@@ -644,11 +645,16 @@
   color: #1a120c;
 }
 
+/* During a race the title block gives way to the minimap in the upper left. */
+.race-brand {
+  display: none;
+}
+
 .race-map {
   position: absolute;
   z-index: 2;
   left: max(0.8rem, env(safe-area-inset-left));
-  top: 4.6rem;
+  top: max(0.8rem, env(safe-area-inset-top));
   width: 10.6rem;
   height: 10.6rem;
   border-radius: 1rem;
@@ -814,11 +820,19 @@
   }
 
   .race-map {
-    left: 50%;
-    top: 3.3rem;
+    left: max(0.6rem, env(safe-area-inset-left));
+    top: max(0.5rem, env(safe-area-inset-top));
     width: 6.6rem;
     height: 6.6rem;
-    transform: translateX(-50%);
+    transform: none;
+  }
+
+  /* Keep the lap, place, and clock pills clear of the minimap. */
+  .race-meters {
+    margin-left: calc(7.4rem + env(safe-area-inset-left));
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    row-gap: 0.3rem;
   }
 
   .race-stand {
@@ -855,8 +869,9 @@
   }
 }
 
+/* Motion steering wants the phone sideways. The stick works in portrait too. */
 @media (pointer: coarse) and (orientation: portrait) {
-  .race-sideways {
+  .is-tilt .race-sideways {
     display: flex;
   }
 }

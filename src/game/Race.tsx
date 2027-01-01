@@ -3,7 +3,7 @@ import { Camera, Flag, Gauge, Users, Volume2, VolumeX } from "lucide-react";
 import { faceFromUrl, paintFace, type FaceImage } from "./faces";
 import { paintPortrait } from "./portrait";
 import { createSim, installProbe, lapOf, parkHuman, parkOn, placeOf, stepSim, type Sim } from "./sim";
-import { chaseCamera, raceSun } from "./scene";
+import { chaseCamera, liftCamera, raceSun } from "./scene";
 import { createRaceAudio, hearAt, type RaceAudio } from "./sound";
 import { duneHeight, rainAt } from "./terrain";
 import { COURSES, GATES, course, gateAnchor, gateSway, halfWidth, lapCount, pointAt, trackRibbon } from "./track";
@@ -361,9 +361,26 @@ function pictureBudget() {
   return { mode, name } as const;
 }
 
+const HANDS_KEY = "facerace-hands";
+
+/** Stick everywhere by default. Only a choice the player made with the Motion/Stick button is saved. */
 function preferredHands(): "tilt" | "stick" {
   if (typeof window === "undefined") return "stick";
-  return window.matchMedia("(pointer: coarse)").matches ? "tilt" : "stick";
+  try {
+    const saved = localStorage.getItem(HANDS_KEY);
+    if (saved === "tilt" || saved === "stick") return saved;
+  } catch {
+    /* private mode */
+  }
+  return "stick";
+}
+
+function rememberHands(hands: "tilt" | "stick") {
+  try {
+    localStorage.setItem(HANDS_KEY, hands);
+  } catch {
+    /* private mode */
+  }
 }
 
 const COURSE_HINT: Record<string, string> = {
@@ -693,6 +710,7 @@ export function Race() {
     screen.orientation?.addEventListener("change", resetTilt);
 
     let smooth = chaseCamera(sim.karts[0]!);
+    let camLift = 0;
     let prevYaw = sim.karts[0]!.yaw;
     let acc = 0;
     let last = performance.now();
@@ -866,12 +884,15 @@ export function Race() {
       smooth.dir = [smooth.dir[0] / len, smooth.dir[1] / len, smooth.dir[2] / len];
       current.shake *= Math.exp(-dt * 8);
       const kick = Math.sin(current.time * 46) * current.shake * 0.16;
-      const view = {
+      const shaken = {
         x: smooth.x + smooth.dir[1] * kick,
         y: smooth.y - smooth.dir[0] * kick,
         z: smooth.z + kick * 0.35,
         dir: [smooth.dir[0], smooth.dir[1], smooth.dir[2] - kick * 0.05] as [number, number, number],
       };
+      const lifted = liftCamera(shaken, player, camLift, dt);
+      camLift = lifted.lift;
+      const view = lifted.cam;
 
       const slip = Math.min(1, Math.abs(yawRate) / 2.2);
       let near = current.karts[1] ?? null;
@@ -1184,6 +1205,7 @@ export function Race() {
     if (!sim) return;
     const next = sim.hands === "tilt" ? "stick" : "tilt";
     sim.hands = next;
+    rememberHands(next);
     sim.tilt = 0;
     sim.stick = 0;
     sim.gas = 0;
@@ -1910,7 +1932,7 @@ export function Race() {
         <p>Motion mode tilts to steer. Go and Back drive. Or switch to the stick.</p>
       </div>
       <header className="race-top">
-        <div>
+        <div className="race-brand">
           <p className="race-kicker">FaceRace</p>
           <h1 className="race-title">Your face, their faces, one circuit.</h1>
         </div>
