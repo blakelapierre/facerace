@@ -345,3 +345,71 @@ export function chaseCamera(
   const len = Math.hypot(dx, dy, dz) || 1;
   return { x: cx, y: cy, z: cz, dir: [dx / len, dy / len, dz / len] as V3 };
 }
+
+/** Lowest the chase camera may sit above the ground under it. */
+const CAMERA_CLEARANCE = 1.7;
+/** Gap kept between the ground and the sight line from the camera to the kart. */
+const SIGHT_CLEARANCE = 0.7;
+
+/**
+ * How high the chase camera has to be so it stays above the terrain and can still
+ * see the kart. On steep ground, like the mountain on Ridge, the hill behind or
+ * beside the kart can rise between the camera and the kart, or right in front of
+ * the lens. Samples the ground under the camera, just behind and beside it, and
+ * along the line from the camera to the kart, and returns the smallest camera
+ * height that clears all of them. Never lower than the camera already is.
+ */
+export function cameraFloor(
+  cam: { x: number; y: number; z: number },
+  kart: { x: number; y: number; z?: number },
+) {
+  let floor = duneHeight(cam.x, cam.y) + CAMERA_CLEARANCE;
+  const dx = cam.x - kart.x;
+  const dy = cam.y - kart.y;
+  const len = Math.hypot(dx, dy) || 1;
+  const bx = dx / len;
+  const by = dy / len;
+  // Behind the camera and off to each side, so a slope rising next to the lens does not fill the view.
+  for (const [ox, oy] of [
+    [bx * 1.6, by * 1.6],
+    [-by * 1.8, bx * 1.8],
+    [by * 1.8, -bx * 1.8],
+  ] as const) {
+    floor = Math.max(floor, duneHeight(cam.x + ox, cam.y + oy) + CAMERA_CLEARANCE - 0.5);
+  }
+  const kartZ = (kart.z ?? duneHeight(kart.x, kart.y) + 0.46) + 0.5;
+  const steps = 14;
+  for (let i = 1; i < steps; i++) {
+    const t = i / steps; // 0 at the kart, 1 at the camera
+    const x = kart.x + dx * t;
+    const y = kart.y + dy * t;
+    const ground = Math.max(duneHeight(x, y), duneHeight(x - by * 1.2, y + bx * 1.2), duneHeight(x + by * 1.2, y - bx * 1.2));
+    // The sight line at t is kartZ + (camZ - kartZ) * t; solve for the camZ that keeps it above the ground.
+    const need = kartZ + (ground + SIGHT_CLEARANCE - kartZ) / t;
+    floor = Math.max(floor, need);
+  }
+  return Math.max(floor, cam.z);
+}
+
+/**
+ * Lift the chase camera to its floor, easing the lift so the view does not jump.
+ * Rising is quick so a crest never swallows the view; settling back down is slow.
+ * When lifted, the camera looks a little lower so the kart stays in frame.
+ */
+export function liftCamera(
+  cam: { x: number; y: number; z: number; dir: [number, number, number] },
+  kart: { x: number; y: number; z?: number },
+  lift: number,
+  dt: number,
+) {
+  const want = cameraFloor(cam, kart) - cam.z;
+  const rate = want > lift ? 12 : 2.2;
+  const next = lift + (want - lift) * (1 - Math.exp(-dt * rate));
+  if (next < 0.01) return { cam, lift: 0 };
+  const z = cam.z + next;
+  const horiz = Math.hypot(kart.x - cam.x, kart.y - cam.y) || 1;
+  const drop = Math.min(0.42, (next / horiz) * 0.8);
+  const dir: [number, number, number] = [cam.dir[0], cam.dir[1], cam.dir[2] - drop];
+  const n = Math.hypot(dir[0], dir[1], dir[2]) || 1;
+  return { cam: { x: cam.x, y: cam.y, z, dir: [dir[0] / n, dir[1] / n, dir[2] / n] as [number, number, number] }, lift: next };
+}
