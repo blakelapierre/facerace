@@ -212,6 +212,10 @@ export function createTorrentRoom({
     subscribed: () => true,
     peers: () => roster.size,
     trackersUp: () => sockets.filter((socket) => socket.readyState === 1).length,
-    setCatalog: (next) => { presence.catalog = String(next || ""); },
+    setCatalog: (next) => {
+      presence.catalog = String(next || "");
+      // Tell the room now instead of waiting for the next periodic announce (up to announceMs).
+      if (!closed && hash) for (const socket of sockets) announce(socket);
+    },
   };
 }

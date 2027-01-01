@@ -8,7 +8,7 @@ import { createRaceAudio, hearAt, type RaceAudio } from "./sound";
 import { duneHeight, rainAt } from "./terrain";
 import { COURSES, GATES, course, gateAnchor, gateSway, halfWidth, lapCount, pointAt, trackRibbon } from "./track";
 import { freshCode, openBoard, type ListedRoom, type MarketListing } from "./lobby";
-import type { RaceNet, RoomPerson } from "./net";
+import type { RaceNet, RaceStart, RoomPerson } from "./net";
 import { openWallet, shortAddress, writePurse, type Wallet } from "./wallet";
 import { startMiner, type MineStatus } from "./miner";
 import { holdings, market, purseTable, recentBlocks, submitTx, watchChain, type Holdings, type OpenPurse } from "./chain";
@@ -418,6 +418,11 @@ export function Race() {
   const crownedRef = useRef("");
   const bannerRef = useRef<HTMLParagraphElement>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
+  const noteLine = (line: string) => {
+    if (!line) return;
+    if (statusRef.current) statusRef.current.textContent = line;
+    setNetNote(line);
+  };
   const standRef = useRef<HTMLUListElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const stickRef = useRef<HTMLDivElement>(null);
@@ -458,6 +463,12 @@ export function Race() {
   const [listings, setListings] = useState<MarketListing[]>([]);
   const [yardNote, setYardNote] = useState("");
   const [lobby, setLobby] = useState<RoomPerson[]>([]);
+  const [netNote, setNetNote] = useState("");
+  const [liveNote, setLiveNote] = useState("");
+  const netNoteRef = useRef<(line: string) => void>(() => {});
+  const pendingStartRef = useRef<{ start: RaceStart; code: string } | null>(null);
+  const startAskedRef = useRef(0);
+  netNoteRef.current = noteLine;
   const [purses, setPurses] = useState<OpenPurse[]>([]);
   const [board, setBoard] = useState(market);
   const [blocks, setBlocks] = useState(recentBlocks);
@@ -782,7 +793,7 @@ export function Race() {
       const gun = gunAtRef.current;
       if (gun && !current.running) {
         const left = gun - Date.now();
-        current.banner = left > 0 ? `Flag in ${(left / 1000).toFixed(1)}` : "Go";
+        current.banner = left > 0 ? `Get ready · ${Math.ceil(left / 1000)}` : "Go";
         if (left <= 0) {
           current.running = true;
           audioRef.current?.cue("horn", 1, 0);
@@ -1071,10 +1082,20 @@ export function Race() {
         if (standRef.current) {
           const order = [...current.karts].sort((a, b) => placeOf(current, a) - placeOf(current, b));
           const items = standRef.current.querySelectorAll("li");
-          order.forEach((kart, index) => {
-            const row = items[index];
-            if (!row) return;
-            row.textContent = `${kart.name}${kart.finishedAt != null ? "  ·  " + fmt(kart.finishedAt) : ""}`;
+          // A humans-only race has one local kart; list the remote racers under it and hide the unused rows
+          // (they used to keep showing the computer drivers' names).
+          const rows =
+            current.karts.length === 1 && netRef.current
+              ? [
+                  { name: player.name, ai: false, finishedAt: player.finishedAt },
+                  ...remotes.map((remote) => ({ name: remote.name, ai: true, finishedAt: null as number | null })),
+                ]
+              : order.map((kart) => ({ name: kart.name, ai: kart.ai, finishedAt: kart.finishedAt }));
+          items.forEach((row, index) => {
+            const kart = rows[index];
+            row.hidden = !kart;
+            if (!kart) return;
+            row.textContent = kart.name + (kart.finishedAt != null ? "  ·  " + fmt(kart.finishedAt) : "");
             row.classList.toggle("is-you", !kart.ai);
           });
         }
@@ -1266,6 +1287,27 @@ export function Race() {
     setSeat("pick");
   }
 
+  function slotOf(net: RaceNet) {
+    const ids = [...net.people().map((person) => person.id), net.id()].sort();
+    return Math.max(0, ids.indexOf(net.id()));
+  }
+
+  /** A shared start: at is on the room host's clock. Convert it to this client's clock. */
+  function applyStart(start: RaceStart, code: string) {
+    const net = netRef.current;
+    if (!net || netCodeRef.current !== code) {
+      pendingStartRef.current = { start, code };
+      return;
+    }
+    const sim = simRef.current;
+    if (sim?.running || armRef.current) return;
+    const localAt = start.at - net.clockOffset();
+    const late = Date.now() - localAt;
+    startAskedRef.current = 0;
+    noteLine(late > 1500 ? "Race already started — joining in progress" : "Start signal received — lining up on the grid");
+    void launch(start.course || courseId, code, localAt, true, slotOf(net));
+  }
+
   async function ensureNet(code: string) {
     if (!code) return null;
     if (netRef.current && netCodeRef.current === code) return netRef.current;
@@ -1273,9 +1315,10 @@ export function Race() {
     netRef.current?.close();
     netRef.current = null;
     netCodeRef.current = code;
+    noteLine("Connecting to the room server (public trackers)…");
     const { createRaceNet } = await import("./net");
     const net = await createRaceNet(code, (line) => {
-      if (statusRef.current) statusRef.current.textContent = line;
+      if (gen === joinGen.current) netNoteRef.current(line);
     });
     if (gen !== joinGen.current) {
       net.close();
@@ -1284,15 +1327,14 @@ export function Race() {
     net.onSay((_from, text) => {
       try {
         const msg = JSON.parse(text) as { t?: string; at?: number; course?: string };
-        if (msg.t === "gun" && msg.at) {
-          const ids = [...net.people().map((person) => person.id), net.id()].sort();
-          void launch(msg.course || courseId, code, msg.at, true, Math.max(0, ids.indexOf(net.id())));
-        }
+        // Older builds sent { t: "gun", at } stamped on the sender's clock; treat it as a shared start.
+        if (msg.t === "gun" && msg.at) applyStart({ at: msg.at, course: msg.course || courseId, host: "", seq: 0 }, code);
       } catch {
         /* not a race message */
       }
     });
-    const name = nameRef.current?.value.trim().slice(0, 16) || "You";
+    net.onStart((start) => applyStart(start, code));
+    const name = nameRef.current?.value.trim().slice(0, 16) || savedName();
     rememberName(name);
     net.setIdentity(name, faceRef.current?.url || "");
     net.onSkid((mark) => {
@@ -1302,6 +1344,14 @@ export function Race() {
       if (sim.skids.length > 40) sim.skids.shift();
     });
     netRef.current = net;
+    const pending = pendingStartRef.current;
+    if (pending && pending.code === code) {
+      pendingStartRef.current = null;
+      applyStart(pending.start, code);
+    } else {
+      const had = net.lastStart();
+      if (had) applyStart(had, code);
+    }
     return net;
   }
 
@@ -1310,7 +1360,7 @@ export function Race() {
     if (!sim || sim.running || armRef.current) return;
     armRef.current = true;
     gunAtRef.current = at;
-    const name = nameRef.current?.value.trim().slice(0, 16) || "You";
+    const name = nameRef.current?.value.trim().slice(0, 16) || savedName();
     rememberName(name);
     if (humans) parkHuman(sim, courseName, name, slot);
     else parkOn(sim, courseName);
@@ -1356,31 +1406,55 @@ export function Race() {
       if (statusRef.current) statusRef.current.textContent = "Solo heat";
       return;
     }
-    boardRef.current?.announce({ code, course: courseName, host: name, live: true, gun: at });
+    // The board carries the start in the room host's clock so a guest that missed the room messages still sees it.
+    const hostClockAt = Math.round(at + (netRef.current?.clockOffset() ?? 0));
+    boardRef.current?.announce({ code, course: courseName, host: name, live: true, gun: hostClockAt });
     await ensureNet(code);
     netRef.current?.setIdentity(name, faceRef.current?.url || "");
   }
 
   function begin(code: string, courseName: string) {
-    void launch(courseName, code, Date.now(), false);
+    // Joining a room that is already racing: race the people there, not the computer field.
+    void launch(courseName, code, Date.now(), Boolean(code));
   }
 
   function createRoom() {
     const code = freshCode();
-    const name = nameRef.current?.value.trim().slice(0, 16) || "You";
+    const name = nameRef.current?.value.trim().slice(0, 16) || savedName();
     setRoomCode(code);
     setSeat("host");
     boardRef.current?.announce({ code, course: courseId, host: name, live: false });
     if (statusRef.current) statusRef.current.textContent = "Room posted";
   }
 
-  function startTogether() {
-    const at = lobby.length ? Date.now() + 3000 : Date.now();
-    if (lobby.length && netRef.current) {
-      netRef.current.say(JSON.stringify({ t: "gun", at, course: courseId }));
+  async function startTogether() {
+    const code = roomCode;
+    noteLine("Getting the room ready to start…");
+    const net = await ensureNet(code);
+    if (!net || netCodeRef.current !== code) return;
+    const others = net.people();
+    if (!others.length) {
+      noteLine("No other racers in the room yet — starting a solo heat with the computer field");
+      void launch(courseId, code, Date.now(), false);
       return;
     }
-    void launch(courseId, roomCode, Date.now(), false);
+    // One clock stamps the start (the room host, lowest peer id). Everyone, including whoever
+    // pressed start, launches from the same "start" message, so the countdown is shared.
+    startAskedRef.current = Date.now();
+    noteLine("Asking the room to start — " + (others.length + 1) + " racers, countdown begins when the start is confirmed…");
+    net.requestStart(courseId);
+    window.setTimeout(() => {
+      if (netRef.current !== net || armRef.current || !startAskedRef.current) return;
+      if (net.lastStart()) return;
+      noteLine("No start confirmation from the room yet — retrying…");
+      net.requestStart(courseId);
+    }, 4000);
+    window.setTimeout(() => {
+      if (netRef.current !== net || armRef.current || !startAskedRef.current) return;
+      if (net.lastStart()) return;
+      noteLine("The room did not confirm a shared start. Check the connection and press Start again.");
+      startAskedRef.current = 0;
+    }, 10000);
   }
 
   async function hireMechanic(id: string) {
@@ -1769,12 +1843,32 @@ export function Race() {
   }, [seat, roomCode, phase]);
 
   useEffect(() => {
+    if (phase !== "live") {
+      setLiveNote("");
+      return;
+    }
+    const timer = window.setInterval(() => {
+      const net = netRef.current;
+      if (!net || !netCodeRef.current) {
+        setLiveNote("");
+        return;
+      }
+      const state = net.roomState();
+      const total = state.links.length;
+      const direct = state.links.filter((link) => link.open).length;
+      const seen = net.racers().length;
+      if (!total) setLiveNote("Multiplayer: no other racers found in this room yet");
+      else setLiveNote("Multiplayer: " + seen + "/" + total + " other racer" + (total === 1 ? "" : "s") + " visible · " + direct + " direct link" + (direct === 1 ? "" : "s") + (direct < total ? " · using tracker relay" : ""));
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [phase]);
+
+  useEffect(() => {
     if (phase !== "menu" || seat !== "wait") return;
     const hit = rooms.find((room) => room.code === roomCode && room.gun);
     if (!hit) return;
-    const ids = [...lobby.map((person) => person.id), netRef.current?.id() || ""].filter(Boolean).sort();
-    const me = netRef.current?.id() || "";
-    void launch(hit.course, hit.code, hit.gun, true, Math.max(0, ids.indexOf(me)));
+    // Board gun times are on the room host's clock.
+    applyStart({ at: hit.gun, course: hit.course, host: "", seq: 0 }, hit.code);
   }, [rooms, seat, phase, roomCode, lobby]);
 
   useEffect(() => {
@@ -1864,6 +1958,7 @@ export function Race() {
         <p ref={statusRef} className="race-status">
           Grid is set
         </p>
+        {liveNote ? <p className="race-status net-live">{liveNote}</p> : null}
       </aside>
       {phase === "menu" ? (
         <form
@@ -2348,6 +2443,11 @@ export function Race() {
                 </button>
               </div>
             </>
+          ) : null}
+          {seat !== "pick" && netNote ? (
+            <p className="race-note net-note" role="status" aria-live="polite">
+              {netNote}
+            </p>
           ) : null}
           {camError ? <p className="race-note">{camError}</p> : null}
         </form>
