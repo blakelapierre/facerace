@@ -175,6 +175,7 @@ export async function createRaceNet(
   const skidders = new Set<(mark: { x: number; y: number; x2: number; y2: number }) => void>();
   let closed = false;
   let poseTick = 0;
+  let lastSimTick: number | null = null;
   let lastPose: RacePose | null = null;
   let identity = { name: "Racer", faceUrl: "" };
   // Everyone the tracker roster has shown us, so the lowest id can act as the room host.
@@ -734,7 +735,13 @@ export async function createRaceNet(
       return () => skidders.delete(fn);
     },
     tick: (pose, simTime) => {
-      poseTick = Math.floor(simTime * 30);
+      // Starting a race resets simulation time. Motion ticks must keep increasing,
+      // otherwise peers discard the new race's poses as out-of-order packets.
+      const simTick = Math.floor(simTime * 30);
+      if (lastSimTick === null) poseTick = simTick;
+      else if (simTick < lastSimTick) poseTick += 1;
+      else poseTick += simTick - lastSimTick;
+      lastSimTick = simTick;
       const airborne = Boolean(pose.air);
       const v: [number, number, number] = [pose.vx, pose.vy, pose.vz];
       const now = {
