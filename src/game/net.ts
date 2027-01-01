@@ -17,6 +17,7 @@ import { connectPeer, startRoom } from "@/vendor/meridian/net/room.js";
 import { createTorrentRoom } from "@/vendor/meridian/net/signal-torrent.js";
 import { helloMessage, readHello } from "@/vendor/meridian/net/wire.js";
 import { faceFromUrl, type FaceImage } from "./faces";
+import { fetchIceConfig, resolveIceTransportPolicy, type IceConfigResult } from "./ice";
 
 export type RemoteRacer = {
   id: string;
@@ -121,6 +122,7 @@ export type RaceNet = {
   lastStart: () => RaceStart | null;
   hostId: () => string;
   roomState: () => RoomState;
+  relayStatus: () => { available: boolean; label: string };
 };
 
 function poseMsg(pose: RacePose) {
@@ -188,6 +190,8 @@ export async function createRaceNet(
   const starters = new Set<(start: RaceStart) => void>();
   let relayTimer: ReturnType<typeof setInterval> | null = null;
   let lastRosterKey = "";
+  let iceConfig: IceConfigResult | null = null;
+  const icePromise = fetchIceConfig();
 
   const room = createTorrentRoom({
     me,
@@ -215,6 +219,7 @@ export async function createRaceNet(
     lastStart: () => null,
     hostId: () => me,
     roomState: () => ({ trackers: 0, links: [] }),
+    relayStatus: () => ({ available: false, label: "Relay off (direct + backup only)" }),
     close: () => {
       closed = true;
     },
@@ -243,7 +248,12 @@ export async function createRaceNet(
     live.close();
     return empty;
   }
-  onStatus("Connected to the room — looking for other racers…");
+  iceConfig = await icePromise;
+  if (closed) {
+    live.close();
+    return empty;
+  }
+  onStatus(`Connected to the room — ${iceConfig.label} — looking for other racers…`);
 
   const isOpen = (link: Link) => link.ctrl.readyState === "open" || link.snap.readyState === "open";
   // The tracker relay carries lobby traffic (names, start, clock) and, until the direct
@@ -274,7 +284,17 @@ export async function createRaceNet(
   async function openLink(to: string, offer: boolean) {
     if (closed || to === me || links.has(to) || opening.has(to)) return;
     opening.add(to);
-    const pc = new RTCPeerConnection({ iceServers: [{ urls: "stun:stun.l.google.com:19302" }] });
+    const cfg = iceConfig ?? (await icePromise);
+    iceConfig = cfg;
+    if (closed || links.has(to)) {
+      opening.delete(to);
+      return;
+    }
+    const icePolicy = resolveIceTransportPolicy();
+    const pc = new RTCPeerConnection({
+      iceServers: cfg.iceServers,
+      ...(icePolicy ? { iceTransportPolicy: icePolicy } : {}),
+    });
     const mk = (label: string, id: number, ordered: boolean) => {
       const channel = pc.createDataChannel(label, {
         negotiated: true,
@@ -623,6 +643,10 @@ export async function createRaceNet(
       trackers: (live as unknown as { trackersUp?: () => number }).trackersUp?.() ?? 0,
       links: [...links.values()].map((link) => ({ id: link.id, name: link.name, open: isOpen(link), relay: link.relayAt > 0 })),
     }),
+    relayStatus: () =>
+      iceConfig
+        ? { available: iceConfig.relayAvailable, label: iceConfig.label }
+        : { available: false, label: "Checking relay…" },
     requestStart: (course) => {
       handleRelay(me, { t: "req", course });
     },

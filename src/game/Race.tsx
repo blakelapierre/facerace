@@ -464,6 +464,7 @@ export function Race() {
   const [yardNote, setYardNote] = useState("");
   const [lobby, setLobby] = useState<RoomPerson[]>([]);
   const [netNote, setNetNote] = useState("");
+  const [relayNote, setRelayNote] = useState("");
   const [liveNote, setLiveNote] = useState("");
   const netNoteRef = useRef<(line: string) => void>(() => {});
   const pendingStartRef = useRef<{ start: RaceStart; code: string } | null>(null);
@@ -1315,6 +1316,7 @@ export function Race() {
     netRef.current?.close();
     netRef.current = null;
     netCodeRef.current = code;
+    setRelayNote("Checking relay…");
     noteLine("Connecting to the room server (public trackers)…");
     const { createRaceNet } = await import("./net");
     const net = await createRaceNet(code, (line) => {
@@ -1344,6 +1346,7 @@ export function Race() {
       if (sim.skids.length > 40) sim.skids.shift();
     });
     netRef.current = net;
+    setRelayNote(net.relayStatus().label);
     const pending = pendingStartRef.current;
     if (pending && pending.code === code) {
       pendingStartRef.current = null;
@@ -2447,6 +2450,11 @@ export function Race() {
           {seat !== "pick" && netNote ? (
             <p className="race-note net-note" role="status" aria-live="polite">
               {netNote}
+            </p>
+          ) : null}
+          {seat !== "pick" && relayNote ? (
+            <p className="race-note relay-note" role="status">
+              {relayNote}
             </p>
           ) : null}
           {camError ? <p className="race-note">{camError}</p> : null}
