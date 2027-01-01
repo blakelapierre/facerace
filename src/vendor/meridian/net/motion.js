@@ -197,8 +197,10 @@ export function decodeMotion(bytes, floor) {
   return { tick, p, v, a, yaw, yawRate, pitch, mode, floor: mode === MODE.air ? floor : p[2] };
 }
 
+// v3 frames are identified by their leading type byte. Unlike v2, the v3 encoder
+// does not pad 16- and 24-byte frames, so rejecting those lengths drops valid poses.
 export function isMotion(bytes) {
-  return bytes[0] === POSE_V3 && bytes.length !== 16 && bytes.length !== 24;
+  return bytes.length > 0 && bytes[0] === POSE_V3;
 }
 
 // Sender: one record per receiver.
