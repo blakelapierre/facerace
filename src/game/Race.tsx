@@ -464,6 +464,7 @@ export function Race() {
   const minerRef = useRef<{ setPower: (power: number) => void; stop: () => void } | null>(null);
   const weatherRef = useRef(12);
   const armRef = useRef(false);
+  const launchGen = useRef(0);
   const leaveRef = useRef<() => void>(() => {});
   const [phase, setPhase] = useState<"menu" | "live">("menu");
   const [seat, setSeat] = useState<"pick" | "host" | "wait" | "purse">("pick");
@@ -1278,6 +1279,7 @@ export function Race() {
   }
 
   function leaveRace() {
+    launchGen.current += 1;
     dropNet();
     const sim = simRef.current;
     if (sim) {
@@ -1403,29 +1405,39 @@ export function Race() {
       rudder: owned?.rudder,
     };
     sim.karts[0]!.color = built.color;
+    // Browser permissions, fullscreen, and rotation are optional. Never hold the race
+    // (or keep the pit menu open) while waiting for the browser to answer.
+    const generation = ++launchGen.current;
+    const coarse = window.matchMedia("(pointer: coarse)").matches;
+    if (coarse) {
+      void (async () => {
+        try {
+          await document.documentElement.requestFullscreen();
+          // Stick supports portrait; only Motion needs a landscape lock.
+          if (generation === launchGen.current && sim.hands === "tilt") {
+            await (screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> })?.lock?.(
+              "landscape",
+            );
+          }
+        } catch {
+          /* desktop, or the browser refused */
+        }
+      })();
+    }
     const orient = DeviceOrientationEvent as unknown as { requestPermission?: () => Promise<string> };
-    if (typeof orient.requestPermission === "function") {
+    if (sim.hands === "tilt" && typeof orient.requestPermission === "function") {
       try {
-        await orient.requestPermission();
+        void Promise.resolve(orient.requestPermission()).catch(() => {});
       } catch {
         /* tilt stays unused */
       }
     }
-    const coarse = window.matchMedia("(pointer: coarse)").matches;
-    if (coarse) {
-      try {
-        await document.documentElement.requestFullscreen();
-        await (screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> })?.lock?.("landscape");
-      } catch {
-        /* desktop, or the browser refused */
-      }
-    }
+    setPhase("live");
+    setSeat("pick");
     if (Date.now() >= at) {
       sim.running = true;
       audioRef.current?.cue("horn", 1, 0);
     } else sim.banner = "Hold for the flag";
-    setPhase("live");
-    setSeat("pick");
     audioRef.current?.resume();
     if (!code) {
       if (statusRef.current) statusRef.current.textContent = "Solo heat";
